@@ -6,13 +6,16 @@
 import { useState } from 'react';
 import TitleScreen from '@/components/TitleScreen';
 import PixelGame from '@/components/PixelGame';
+import type { SaveData } from '@/lib/saveSystem';
 
 export default function Home() {
   const [gameState, setGameState] = useState<'title' | 'playing'>('title');
   const [playerName, setPlayerName] = useState('');
+  const [initialSave, setInitialSave] = useState<SaveData | null>(null);
 
-  const handleStart = (name: string) => {
+  const handleStart = (name: string, save?: SaveData | null) => {
     setPlayerName(name);
+    setInitialSave(save ?? null);
     setGameState('playing');
   };
 
@@ -33,54 +36,36 @@ export default function Home() {
       <div
         className="flex items-center justify-between w-full mb-3"
         style={{
-          maxWidth: '720px',
-          width: '100%',
-          padding: '6px 12px',
-          background: 'rgba(26,26,46,0.9)',
-          border: '2px solid #4A235A',
+          maxWidth: '720px', width: '100%',
+          padding: '6px 12px', background: 'rgba(26,26,46,0.9)', border: '2px solid #4A235A',
         }}
       >
-        <div style={{ color: '#FFD700', fontSize: '9px', letterSpacing: '2px' }}>
-          ★ PIXEL WORLD
-        </div>
-        <div style={{ color: '#7EC850', fontSize: '8px' }}>
-          勇者：{playerName}
-        </div>
+        <div style={{ color: '#FFD700', fontSize: '9px', letterSpacing: '2px' }}>★ PIXEL WORLD</div>
+        <div style={{ color: '#7EC850', fontSize: '8px' }}>勇者：{playerName}</div>
         <button
           onClick={() => setGameState('title')}
           style={{
-            background: 'transparent',
-            border: '1px solid #555',
-            color: '#888',
-            padding: '3px 8px',
-            fontSize: '7px',
-            fontFamily: '"Press Start 2P", monospace',
-            cursor: 'pointer',
+            background: 'transparent', border: '1px solid #555', color: '#888',
+            padding: '3px 8px', fontSize: '7px', fontFamily: '"Press Start 2P", monospace', cursor: 'pointer',
           }}
-        >
-          退出
-        </button>
+        >退出</button>
       </div>
 
       {/* 游戏主体 */}
-      <PixelGame playerName={playerName} />
+      <PixelGame playerName={playerName} initialSave={initialSave} />
 
       {/* 底部状态栏 */}
       <div
         className="flex items-center justify-center gap-6 w-full mt-3"
         style={{
-          maxWidth: '720px',
-          width: '100%',
-          padding: '6px 12px',
-          background: 'rgba(26,26,46,0.9)',
-          border: '2px solid #4A235A',
-          fontSize: '7px',
-          color: '#888',
+          maxWidth: '720px', width: '100%',
+          padding: '6px 12px', background: 'rgba(26,26,46,0.9)', border: '2px solid #4A235A',
+          fontSize: '7px', color: '#888',
         }}
       >
         <span style={{ color: '#7EC850' }}>🌿 像素村</span>
         <span>·</span>
-        <span>探索地图，寻找NPC对话</span>
+        <span>F5 存档 · F6 读档</span>
         <span>·</span>
         <span style={{ color: '#FFD700' }}>6位NPC等待你</span>
       </div>

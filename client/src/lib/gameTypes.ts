@@ -1,6 +1,5 @@
 // ============================================================
 // 像素冒险世界 - 游戏核心类型定义
-// 设计风格：16位SNES像素RPG，温暖友好的视觉语言
 // ============================================================
 
 export type Direction = 'down' | 'left' | 'right' | 'up';
@@ -15,7 +14,6 @@ export interface TilePosition {
   row: number;
 }
 
-// 地图瓦片类型
 export enum TileType {
   GRASS = 0,
   DIRT_PATH = 1,
@@ -37,7 +35,6 @@ export enum TileType {
   MOUNTAIN = 17,
 }
 
-// 瓦片属性
 export interface TileConfig {
   type: TileType;
   walkable: boolean;
@@ -45,40 +42,39 @@ export interface TileConfig {
   label?: string;
 }
 
-// NPC 定义
-export interface NPC {
-  id: string;
-  name: string;
-  x: number; // tile col
-  y: number; // tile row
-  direction: Direction;
-  color: string;
-  hatColor?: string;
-  skinColor: string;
-  dialogues: DialogueLine[];
-  currentDialogueIndex: number;
-  emoji?: string;
-  role: string;
-}
-
 export interface DialogueLine {
   text: string;
   speaker?: string;
 }
 
-// 玩家状态
+export interface NPC {
+  id: string;
+  name: string;
+  x: number;
+  y: number;
+  direction: Direction;
+  color: string;
+  hatColor?: string;
+  skinColor: string;
+  dialogues: DialogueLine[];
+  dialogues2?: DialogueLine[];   // 第二次及以后的对话（记住玩家名字）
+  currentDialogueIndex: number;
+  emoji?: string;
+  role: string;
+  metPlayer?: boolean;           // 是否已经见过玩家
+}
+
 export interface PlayerState {
-  x: number; // pixel x
-  y: number; // pixel y
-  tileX: number; // tile col
-  tileY: number; // tile row
+  x: number;
+  y: number;
+  tileX: number;
+  tileY: number;
   direction: Direction;
   isMoving: boolean;
   animFrame: number;
   name: string;
 }
 
-// 游戏状态
 export interface GameState {
   player: PlayerState;
   camera: Position;
