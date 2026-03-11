@@ -1,25 +1,89 @@
-import { Button } from "@/components/ui/button";
-import { Loader2 } from "lucide-react";
-import { Streamdown } from 'streamdown';
+// ============================================================
+// 像素冒险世界 - 主页面
+// 设计风格：16位SNES像素RPG，深蓝黑背景
+// ============================================================
 
-/**
- * All content in this page are only for example, replace with your own feature implementation
- * When building pages, remember your instructions in Frontend Best Practices, Design Guide and Common Pitfalls
- */
+import { useState } from 'react';
+import TitleScreen from '@/components/TitleScreen';
+import PixelGame from '@/components/PixelGame';
+
 export default function Home() {
-  // If theme is switchable in App.tsx, we can implement theme toggling like this:
-  // const { theme, toggleTheme } = useTheme();
+  const [gameState, setGameState] = useState<'title' | 'playing'>('title');
+  const [playerName, setPlayerName] = useState('');
+
+  const handleStart = (name: string) => {
+    setPlayerName(name);
+    setGameState('playing');
+  };
+
+  if (gameState === 'title') {
+    return <TitleScreen onStart={handleStart} />;
+  }
 
   return (
-    <div className="min-h-screen flex flex-col">
-      <main>
-        {/* Example: lucide-react for icons */}
-        <Loader2 className="animate-spin" />
-        Example Page
-        {/* Example: Streamdown for markdown rendering */}
-        <Streamdown>Any **markdown** content</Streamdown>
-        <Button variant="default">Example Button</Button>
-      </main>
+    <div
+      className="min-h-screen flex flex-col items-center justify-center"
+      style={{
+        background: 'radial-gradient(ellipse at center, #1A1A2E 0%, #0A0A14 100%)',
+        fontFamily: '"Press Start 2P", monospace',
+        padding: '8px',
+      }}
+    >
+      {/* 顶部标题栏 */}
+      <div
+        className="flex items-center justify-between w-full mb-3"
+        style={{
+          maxWidth: '720px',
+          width: '100%',
+          padding: '6px 12px',
+          background: 'rgba(26,26,46,0.9)',
+          border: '2px solid #4A235A',
+        }}
+      >
+        <div style={{ color: '#FFD700', fontSize: '9px', letterSpacing: '2px' }}>
+          ★ PIXEL WORLD
+        </div>
+        <div style={{ color: '#7EC850', fontSize: '8px' }}>
+          勇者：{playerName}
+        </div>
+        <button
+          onClick={() => setGameState('title')}
+          style={{
+            background: 'transparent',
+            border: '1px solid #555',
+            color: '#888',
+            padding: '3px 8px',
+            fontSize: '7px',
+            fontFamily: '"Press Start 2P", monospace',
+            cursor: 'pointer',
+          }}
+        >
+          退出
+        </button>
+      </div>
+
+      {/* 游戏主体 */}
+      <PixelGame playerName={playerName} />
+
+      {/* 底部状态栏 */}
+      <div
+        className="flex items-center justify-center gap-6 w-full mt-3"
+        style={{
+          maxWidth: '720px',
+          width: '100%',
+          padding: '6px 12px',
+          background: 'rgba(26,26,46,0.9)',
+          border: '2px solid #4A235A',
+          fontSize: '7px',
+          color: '#888',
+        }}
+      >
+        <span style={{ color: '#7EC850' }}>🌿 像素村</span>
+        <span>·</span>
+        <span>探索地图，寻找NPC对话</span>
+        <span>·</span>
+        <span style={{ color: '#FFD700' }}>6位NPC等待你</span>
+      </div>
     </div>
   );
 }

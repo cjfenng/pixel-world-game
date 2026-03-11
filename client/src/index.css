@@ -43,6 +43,11 @@
 }
 
 :root {
+  --pixel-primary: #7B2FBE;
+  --pixel-gold: #FFD700;
+  --pixel-green: #7EC850;
+  --pixel-dark: #0A0A1A;
+  --pixel-panel: #1A1A2E;
   --primary: var(--color-blue-700);
   --primary-foreground: var(--color-blue-50);
   --sidebar-primary: var(--color-blue-600);
@@ -53,8 +58,8 @@
   --chart-4: var(--color-blue-700);
   --chart-5: var(--color-blue-800);
   --radius: 0.65rem;
-  --background: oklch(1 0 0);
-  --foreground: oklch(0.235 0.015 65);
+  --background: oklch(0.08 0.02 270);
+  --foreground: oklch(0.95 0.01 90);
   --card: oklch(1 0 0);
   --card-foreground: oklch(0.235 0.015 65);
   --popover: oklch(1 0 0);
@@ -119,6 +124,12 @@
   }
   body {
     @apply bg-background text-foreground;
+    background: #0A0A1A;
+    overflow-x: hidden;
+  }
+  canvas {
+    image-rendering: pixelated;
+    image-rendering: crisp-edges;
   }
   button:not(:disabled),
   [role="button"]:not([aria-disabled="true"]),
