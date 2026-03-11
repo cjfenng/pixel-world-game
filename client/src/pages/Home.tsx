@@ -1,8 +1,3 @@
-// ============================================================
-// 像素冒险世界 - 主页面
-// 设计风格：16位SNES像素RPG，深蓝黑背景
-// ============================================================
-
 import { useState } from 'react';
 import TitleScreen from '@/components/TitleScreen';
 import PixelGame from '@/components/PixelGame';
