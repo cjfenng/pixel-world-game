@@ -1,5 +1,6 @@
 // ============================================================
-// 像素冒险世界 - 主游戏组件（AI NPC 版本）
+// 像素冒险世界 - 主游戏组件（Generative Agents 版本）
+// 参考 Stanford Generative Agents 架构实现
 // ============================================================
 import { useEffect, useRef, useCallback, useState } from 'react';
 import { Direction, PlayerState, NPC } from '@/lib/gameTypes';
@@ -15,7 +16,10 @@ const VIEWPORT_H = VIEWPORT_ROWS * TILE_SIZE;
 const PLAYER_SPEED = 2;
 const NPC_INTERACT_DISTANCE = 1.5;
 const GAME_MINUTES_PER_REAL_SECOND = 1;
+const NPC_MOVE_SPEED = 0.04; // NPC 每帧移动进度（0-1）
+const NPC_SPEECH_BUBBLE_DURATION = 180; // 气泡显示帧数（约3秒）
 
+// NPC 本地 ID → 后端 ID 映射
 const NPC_ID_MAP: Record<string, string> = {
   'elder': 'village_chief',
   'merchant': 'merchant',
@@ -53,6 +57,104 @@ function getGameDate(dayCount: number): string {
   return `第${dayCount}天`;
 }
 
+// ============================================================
+// A* 寻路算法
+// ============================================================
+interface PathNode {
+  col: number;
+  row: number;
+  g: number; // 起点到当前节点的代价
+  h: number; // 启发式（曼哈顿距离）
+  f: number; // g + h
+  parent: PathNode | null;
+}
+
+function heuristic(a: { col: number; row: number }, b: { col: number; row: number }): number {
+  return Math.abs(a.col - b.col) + Math.abs(a.row - b.row);
+}
+
+function findPath(
+  startCol: number,
+  startRow: number,
+  endCol: number,
+  endRow: number,
+  collisionMap: boolean[][]
+): Array<{ tileX: number; tileY: number }> {
+  if (startCol === endCol && startRow === endRow) return [];
+  
+  const openSet: PathNode[] = [];
+  const closedSet = new Set<string>();
+  
+  const startNode: PathNode = {
+    col: startCol, row: startRow,
+    g: 0, h: heuristic({ col: startCol, row: startRow }, { col: endCol, row: endRow }),
+    f: 0, parent: null,
+  };
+  startNode.f = startNode.g + startNode.h;
+  openSet.push(startNode);
+  
+  const maxIterations = 200; // 防止无限循环
+  let iterations = 0;
+  
+  while (openSet.length > 0 && iterations < maxIterations) {
+    iterations++;
+    // 找 f 值最小的节点
+    let lowestIdx = 0;
+    for (let i = 1; i < openSet.length; i++) {
+      if (openSet[i].f < openSet[lowestIdx].f) lowestIdx = i;
+    }
+    const current = openSet[lowestIdx];
+    
+    if (current.col === endCol && current.row === endRow) {
+      // 重建路径
+      const path: Array<{ tileX: number; tileY: number }> = [];
+      let node: PathNode | null = current;
+      while (node) {
+        path.unshift({ tileX: node.col, tileY: node.row });
+        node = node.parent;
+      }
+      return path.slice(1); // 去掉起点
+    }
+    
+    openSet.splice(lowestIdx, 1);
+    closedSet.add(`${current.col},${current.row}`);
+    
+    // 四方向邻居
+    const neighbors = [
+      { col: current.col - 1, row: current.row },
+      { col: current.col + 1, row: current.row },
+      { col: current.col, row: current.row - 1 },
+      { col: current.col, row: current.row + 1 },
+    ];
+    
+    for (const nb of neighbors) {
+      if (nb.col < 0 || nb.col >= MAP_COLS || nb.row < 0 || nb.row >= MAP_ROWS) continue;
+      if (closedSet.has(`${nb.col},${nb.row}`)) continue;
+      // 目标格子即使有障碍也允许（NPC 站在目标旁边）
+      if (nb.col !== endCol || nb.row !== endRow) {
+        if (collisionMap[nb.row]?.[nb.col]) continue;
+      }
+      
+      const g = current.g + 1;
+      const h = heuristic(nb, { col: endCol, row: endRow });
+      const f = g + h;
+      
+      const existing = openSet.find(n => n.col === nb.col && n.row === nb.row);
+      if (existing) {
+        if (g < existing.g) {
+          existing.g = g;
+          existing.f = f;
+          existing.parent = current;
+        }
+      } else {
+        openSet.push({ col: nb.col, row: nb.row, g, h, f, parent: current });
+      }
+    }
+  }
+  
+  return []; // 找不到路径
+}
+
 export default function PixelGame({
   playerName,
   initialSave,
@@ -79,6 +181,18 @@ export default function PixelGame({
       ...n,
       currentDialogueIndex: 0,
       metPlayer: initialSave?.npcMetStatus?.[n.id] ?? false,
+      // 初始化像素坐标（从格子坐标计算）
+      x: n.tileX,
+      y: n.tileY,
+      // 移动相关
+      isMovingToTarget: false,
+      moveProgress: 0,
+      movePath: [],
+      targetTileX: n.tileX,
+      targetTileY: n.tileY,
+      // 气泡
+      speechBubble: undefined,
+      speechBubbleTimer: 0,
     }))
   );
   const rafRef = useRef<number>(0);
@@ -89,35 +203,45 @@ export default function PixelGame({
   const [gameDay, setGameDay] = useState(1);
   const gameMinutesRef = useRef(360);
   const gameDayRef = useRef(1);
-
+  
   const [aiDialogue, setAiDialogue] = useState<AiDialogueState>({
     open: false, npc: null, npcId: '', messages: [],
     inputText: '', isLoading: false, npcThought: '', npcEmotion: '', npcAction: '',
   });
   const aiDialogueRef = useRef(aiDialogue);
   aiDialogueRef.current = aiDialogue;
-
+  
   const [npcStates, setNpcStates] = useState<Record<string, {
     currentAction: string; currentEmotion: string; currentThought: string | null;
+    tileX?: number; tileY?: number; speechBubble?: string;
   }>>({});
-
+  const npcStatesRef = useRef(npcStates);
+  npcStatesRef.current = npcStates;
+  
   const [savePanel, setSavePanel] = useState<SavePanelState>({ open: false, mode: 'save', message: '' });
   const savePanelRef = useRef(savePanel);
   savePanelRef.current = savePanel;
   const [saveSlots, setSaveSlots] = useState<(SaveData | null)[]>(() => getSaveSlots());
-
+  
+  // tRPC mutations
   const initNpcMutation = trpc.npc.init.useMutation();
   const chatMutation = trpc.npc.chat.useMutation();
-  const updateAllByTimeMutation = trpc.npc.updateAllByTime.useMutation();
+  const runAllAgentCyclesMutation = trpc.npc.runAllAgentCycles.useMutation();
+  const perceiveMutation = trpc.npc.perceive.useMutation();
   const npcStatesQuery = trpc.npc.getAllStates.useQuery(undefined, { refetchInterval: 30000 });
-
+  
+  // 初始化 NPC
   useEffect(() => {
     initNpcMutation.mutate(undefined, {
-      onSuccess: () => console.log('[AI] NPC profiles initialized'),
+      onSuccess: () => {
+        console.log('[AI] NPC profiles initialized');
+        npcStatesQuery.refetch();
+      },
       onError: (err) => console.error('[AI] Failed to init NPCs:', err),
     });
   }, []);
-
+  
+  // 同步 NPC 状态（包括位置）
   useEffect(() => {
     if (npcStatesQuery.data) {
       const stateMap: typeof npcStates = {};
@@ -126,12 +250,49 @@ export default function PixelGame({
           currentAction: state.currentAction,
           currentEmotion: state.currentEmotion,
           currentThought: state.currentThought ?? null,
+          tileX: state.tileX ?? undefined,
+          tileY: state.tileY ?? undefined,
         };
       }
       setNpcStates(stateMap);
+      
+      // 更新 NPC 移动目标
+      npcsRef.current.forEach(npc => {
+        const backendId = NPC_ID_MAP[npc.id] ?? npc.id;
+        const state = stateMap[backendId];
+        if (state?.tileX !== undefined && state?.tileY !== undefined) {
+          const targetX = state.tileX;
+          const targetY = state.tileY;
+          if (targetX !== npc.tileX || targetY !== npc.tileY) {
+            // 计算路径
+            const path = findPath(npc.tileX, npc.tileY, targetX, targetY, collisionMapRef.current);
+            if (path.length > 0) {
+              npc.movePath = path;
+              npc.targetTileX = targetX;
+              npc.targetTileY = targetY;
+              npc.isMovingToTarget = true;
+            }
+          }
+          // 更新气泡
+          if (state.currentAction) {
+            const emotionEmoji: Record<string, string> = {
+              "愉快": "😊", "高兴": "😄", "兴奋": "🎉", "满足": "😌",
+              "担忧": "😟", "焦虑": "😰", "悲伤": "😢",
+              "平静": "😶", "专注": "🤔", "思考": "💭",
+              "好奇": "🤔", "惊讶": "😮", "疲惫": "😴",
+              "积极": "💪", "热情": "🔥",
+            };
+            const emoji = emotionEmoji[state.currentEmotion] ?? "💬";
+            const shortAction = state.currentAction.length > 8 ? state.currentAction.substring(0, 8) + "..." : state.currentAction;
+            npc.speechBubble = `${emoji} ${shortAction}`;
+            npc.speechBubbleTimer = NPC_SPEECH_BUBBLE_DURATION;
+          }
+        }
+      });
     }
   }, [npcStatesQuery.data]);
-
+  
+  // 游戏时钟
   useEffect(() => {
     const timer = setInterval(() => {
       setGameMinutes(prev => {
@@ -147,22 +308,74 @@ export default function PixelGame({
     }, 1000);
     return () => clearInterval(timer);
   }, []);
-
+  
+  // 每游戏小时触发完整 Generative Agents 循环
   useEffect(() => {
     if (gameMinutes % 60 === 0) {
       const gameTime = minutesToTimeStr(gameMinutes);
       const gameDate = getGameDate(gameDay);
-      updateAllByTimeMutation.mutate({ gameTime, gameDate }, {
-        onSuccess: () => npcStatesQuery.refetch(),
+      
+      // 准备当前所有 NPC 状态（用于感知附近 NPC）
+      const allNpcStates = npcsRef.current.map(npc => {
+        const backendId = NPC_ID_MAP[npc.id] ?? npc.id;
+        const state = npcStatesRef.current[backendId];
+        return {
+          npcId: backendId,
+          tileX: npc.tileX,
+          tileY: npc.tileY,
+          currentAction: state?.currentAction ?? "休息",
+          currentLocation: "村子",
+        };
       });
+      
+      // 触发完整 Agent 循环（感知→计划→行动→反思）
+      runAllAgentCyclesMutation.mutate(
+        { gameTime, gameDate, allNpcStates },
+        {
+          onSuccess: (results) => {
+            console.log(`[AgentCycle] ${gameTime} - Updated ${results.length} NPCs`);
+            // 更新 NPC 状态和移动目标
+            const stateMap = { ...npcStatesRef.current };
+            results.forEach(result => {
+              stateMap[result.npcId] = {
+                currentAction: result.action,
+                currentEmotion: result.emotion,
+                currentThought: result.thought,
+                tileX: result.tileX,
+                tileY: result.tileY,
+                speechBubble: result.speechBubble,
+              };
+              
+              // 更新对应 NPC 的移动目标
+              const npc = npcsRef.current.find(n => (NPC_ID_MAP[n.id] ?? n.id) === result.npcId);
+              if (npc && (result.tileX !== npc.tileX || result.tileY !== npc.tileY)) {
+                const path = findPath(npc.tileX, npc.tileY, result.tileX, result.tileY, collisionMapRef.current);
+                if (path.length > 0) {
+                  npc.movePath = path;
+                  npc.targetTileX = result.tileX;
+                  npc.targetTileY = result.tileY;
+                  npc.isMovingToTarget = true;
+                }
+              }
+              if (npc && result.speechBubble) {
+                npc.speechBubble = result.speechBubble;
+                npc.speechBubbleTimer = NPC_SPEECH_BUBBLE_DURATION;
+              }
+            });
+            setNpcStates(stateMap);
+          },
+          onError: (err) => console.error('[AgentCycle] Failed:', err),
+        }
+      );
     }
   }, [gameMinutes]);
-
+  
+  // 游玩时间计时
   useEffect(() => {
     playTimeTimerRef.current = setInterval(() => { playTimeRef.current += 1; }, 1000);
     return () => { if (playTimeTimerRef.current) clearInterval(playTimeTimerRef.current); };
   }, []);
-
+  
   const handleSave = useCallback((slot: number) => {
     const player = playerRef.current;
     const npcMetStatus: Record<string, boolean> = {};
@@ -176,7 +389,7 @@ export default function PixelGame({
     setSavePanel(p => ({ ...p, message: `✓ 已存入档位 ${slot + 1}` }));
     setTimeout(() => setSavePanel(p => ({ ...p, message: '' })), 2000);
   }, [playerName]);
-
+  
   const handleLoad = useCallback((slot: number) => {
     const data = loadGame(slot);
     if (!data) return;
@@ -189,30 +402,35 @@ export default function PixelGame({
     npcsRef.current.forEach(n => { n.metPlayer = data.npcMetStatus?.[n.id] ?? false; });
     setSavePanel({ open: false, mode: 'save', message: '' });
   }, []);
-
+  
   const isWalkable = useCallback((col: number, row: number): boolean => {
     if (col < 0 || col >= MAP_COLS || row < 0 || row >= MAP_ROWS) return false;
-    if (collisionMapRef.current[row][col]) return false;
-    for (const npc of npcsRef.current) {
-      if (npc.x === col && npc.y === row) return false;
-    }
+    if (collisionMapRef.current[row]?.[col]) return false;
     return true;
   }, []);
-
+  
   const startAiDialogue = useCallback((npc: NPC) => {
-    const npcId = NPC_ID_MAP[npc.id] ?? npc.id;
-    const state = npcStates[npcId];
-    const freshNpc = npcsRef.current.find(n => n.id === npc.id)!;
-    freshNpc.metPlayer = true;
+    const backendId = NPC_ID_MAP[npc.id] ?? npc.id;
+    const state = npcStatesRef.current[backendId];
+    npc.metPlayer = true;
+    
+    // 触发感知：NPC 感知到玩家靠近
+    const player = playerRef.current;
+    perceiveMutation.mutate({
+      npcId: backendId,
+      nearbyPlayer: { name: playerName, tileX: player.tileX, tileY: player.tileY },
+      gameTime: minutesToTimeStr(gameMinutesRef.current),
+    });
+    
     setAiDialogue({
-      open: true, npc: freshNpc, npcId,
-      messages: [], inputText: '', isLoading: false,
+      open: true, npc, npcId: backendId, messages: [],
+      inputText: '', isLoading: false,
       npcThought: state?.currentThought ?? '...',
       npcEmotion: state?.currentEmotion ?? '平静',
       npcAction: state?.currentAction ?? '休息',
     });
-  }, [npcStates]);
-
+  }, [playerName, perceiveMutation]);
+  
   const sendAiMessage = useCallback(() => {
     const d = aiDialogueRef.current;
     if (!d.open || !d.npc || d.isLoading || !d.inputText.trim()) return;
@@ -230,6 +448,12 @@ export default function PixelGame({
           messages: [...prev.messages, { role: 'npc', text: result.response, emotion: result.emotion }],
           isLoading: false, npcThought: result.thought, npcEmotion: result.emotion,
         }));
+        // 更新 NPC 头顶气泡
+        const npc = npcsRef.current.find(n => (NPC_ID_MAP[n.id] ?? n.id) === d.npcId);
+        if (npc) {
+          npc.speechBubble = `💬 ${result.response.substring(0, 10)}...`;
+          npc.speechBubbleTimer = NPC_SPEECH_BUBBLE_DURATION * 2;
+        }
         setTimeout(() => {
           const el = document.getElementById('chat-messages');
           if (el) el.scrollTop = el.scrollHeight;
@@ -244,11 +468,12 @@ export default function PixelGame({
       }
     });
   }, [playerName, chatMutation]);
-
+  
   const closeAiDialogue = useCallback(() => {
     setAiDialogue(prev => ({ ...prev, open: false }));
   }, []);
-
+  
+  // 主游戏循环
   const gameLoop = useCallback(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -259,7 +484,8 @@ export default function PixelGame({
     const keys = keysRef.current;
     const isDialogueOpen = aiDialogueRef.current.open;
     const isSavePanelOpen = savePanelRef.current.open;
-
+    
+    // 玩家移动
     if (!isDialogueOpen && !isSavePanelOpen) {
       let dx = 0, dy = 0;
       let newDir: Direction = player.direction;
@@ -287,20 +513,101 @@ export default function PixelGame({
         player.isMoving = false;
       }
     }
-
+    
+    // NPC 自主移动（沿路径移动）
+    npcsRef.current.forEach(npc => {
+      if (npc.isMovingToTarget && npc.movePath && npc.movePath.length > 0) {
+        const nextStep = npc.movePath[0];
+        // 计算当前像素坐标
+        const currentPixelX = npc.tileX * TILE_SIZE;
+        const currentPixelY = npc.tileY * TILE_SIZE;
+        const targetPixelX = nextStep.tileX * TILE_SIZE;
+        const targetPixelY = nextStep.tileY * TILE_SIZE;
+        
+        // 更新移动进度
+        npc.moveProgress = (npc.moveProgress ?? 0) + NPC_MOVE_SPEED;
+        
+        if (npc.moveProgress >= 1) {
+          // 到达下一个格子
+          npc.tileX = nextStep.tileX;
+          npc.tileY = nextStep.tileY;
+          npc.x = npc.tileX;
+          npc.y = npc.tileY;
+          npc.moveProgress = 0;
+          npc.movePath = npc.movePath.slice(1);
+          
+          // 更新方向
+          const dx = nextStep.tileX - npc.tileX;
+          const dy = nextStep.tileY - npc.tileY;
+          if (Math.abs(dx) > Math.abs(dy)) {
+            npc.direction = dx > 0 ? 'right' : 'left';
+          } else if (dy !== 0) {
+            npc.direction = dy > 0 ? 'down' : 'up';
+          }
+          
+          if (npc.movePath.length === 0) {
+            npc.isMovingToTarget = false;
+          }
+        } else {
+          // 插值计算像素坐标（用于渲染）
+          npc.x = npc.tileX + (nextStep.tileX - npc.tileX) * npc.moveProgress;
+          npc.y = npc.tileY + (nextStep.tileY - npc.tileY) * npc.moveProgress;
+        }
+      }
+      
+      // 倒计时气泡
+      if (npc.speechBubbleTimer && npc.speechBubbleTimer > 0) {
+        npc.speechBubbleTimer--;
+        if (npc.speechBubbleTimer <= 0) {
+          npc.speechBubble = undefined;
+        }
+      }
+    });
+    
+    // 相机跟随
     const targetCamX = player.x - VIEWPORT_W / 2 + TILE_SIZE / 2;
     const targetCamY = player.y - VIEWPORT_H / 2 + TILE_SIZE / 2;
     cameraRef.current.x = Math.max(0, Math.min(MAP_COLS * TILE_SIZE - VIEWPORT_W, targetCamX));
     cameraRef.current.y = Math.max(0, Math.min(MAP_ROWS * TILE_SIZE - VIEWPORT_H, targetCamY));
+    
+    // 渲染地图
     ctx.clearRect(0, 0, VIEWPORT_W, VIEWPORT_H);
     renderMap(ctx, cameraRef.current.x, cameraRef.current.y, VIEWPORT_W, VIEWPORT_H, frameCountRef.current);
-
+    
+    // 渲染 NPC（使用插值坐标）
     npcsRef.current.forEach(npc => {
-      const npcPx = npc.x * TILE_SIZE - cameraRef.current.x;
-      const npcPy = npc.y * TILE_SIZE - cameraRef.current.y;
+      const npcPixelX = (npc.x ?? npc.tileX) * TILE_SIZE;
+      const npcPixelY = (npc.y ?? npc.tileY) * TILE_SIZE;
+      const npcPx = npcPixelX - cameraRef.current.x;
+      const npcPy = npcPixelY - cameraRef.current.y;
       if (npcPx > -TILE_SIZE && npcPx < VIEWPORT_W + TILE_SIZE && npcPy > -TILE_SIZE && npcPy < VIEWPORT_H + TILE_SIZE) {
-        const dist = Math.sqrt(Math.pow(npc.x - player.tileX, 2) + Math.pow(npc.y - player.tileY, 2));
+        const dist = Math.sqrt(Math.pow((npc.x ?? npc.tileX) - player.tileX, 2) + Math.pow((npc.y ?? npc.tileY) - player.tileY, 2));
         drawNPC(ctx, npc, npcPx, npcPy, frameCountRef.current, dist <= NPC_INTERACT_DISTANCE);
+        
+        // 绘制头顶气泡（行动描述）
+        if (npc.speechBubble && npc.speechBubbleTimer && npc.speechBubbleTimer > 0) {
+          const alpha = Math.min(1, npc.speechBubbleTimer / 30); // 淡出效果
+          const bubbleText = npc.speechBubble;
+          const bubbleW = Math.min(bubbleText.length * 6 + 12, 120);
+          const bubbleX = npcPx + TILE_SIZE / 2 - bubbleW / 2;
+          const bubbleY = npcPy - 36;
+          
+          ctx.globalAlpha = alpha;
+          ctx.fillStyle = 'rgba(255,255,255,0.92)';
+          ctx.fillRect(bubbleX, bubbleY, bubbleW, 16);
+          ctx.fillStyle = 'rgba(255,255,255,0.92)';
+          ctx.fillRect(bubbleX + bubbleW / 2 - 4, bubbleY + 14, 8, 4);
+          ctx.strokeStyle = '#888';
+          ctx.lineWidth = 1;
+          ctx.strokeRect(bubbleX, bubbleY, bubbleW, 16);
+          ctx.fillStyle = '#333';
+          ctx.font = '7px "Press Start 2P", monospace';
+          ctx.textAlign = 'center';
+          ctx.fillText(bubbleText.substring(0, 16), npcPx + TILE_SIZE / 2, bubbleY + 11);
+          ctx.globalAlpha = 1;
+        }
+        
+        // 靠近时显示 E 提示
         if (dist <= NPC_INTERACT_DISTANCE + 2) {
           ctx.fillStyle = 'rgba(0,0,0,0.6)';
           ctx.fillRect(npcPx, npcPy - 22, TILE_SIZE, 14);
@@ -309,9 +616,24 @@ export default function PixelGame({
           ctx.textAlign = 'center';
           ctx.fillText('E 对话', npcPx + TILE_SIZE / 2, npcPy - 11);
         }
+        
+        // NPC 名字标签
+        const backendId = NPC_ID_MAP[npc.id] ?? npc.id;
+        const state = npcStatesRef.current[backendId];
+        if (state && dist <= 4) {
+          const nameLabel = npc.name.slice(0, 4);
+          const labelW = nameLabel.length * 6 + 8;
+          ctx.fillStyle = 'rgba(0,0,0,0.5)';
+          ctx.fillRect(npcPx + TILE_SIZE / 2 - labelW / 2, npcPy - 14, labelW, 11);
+          ctx.fillStyle = npc.color;
+          ctx.font = '6px "Press Start 2P", monospace';
+          ctx.textAlign = 'center';
+          ctx.fillText(nameLabel, npcPx + TILE_SIZE / 2, npcPy - 5);
+        }
       }
     });
-
+    
+    // 渲染玩家
     const playerPx = player.x - cameraRef.current.x;
     const playerPy = player.y - cameraRef.current.y;
     drawPlayer(ctx, playerPx, playerPy, player.direction, player.animFrame, player.isMoving);
@@ -323,9 +645,11 @@ export default function PixelGame({
     ctx.font = '7px "Press Start 2P", monospace';
     ctx.textAlign = 'center';
     ctx.fillText(nameLabel, playerPx + TILE_SIZE / 2, playerPy - 5);
+    
     rafRef.current = requestAnimationFrame(gameLoop);
   }, [isWalkable, playerName]);
-
+  
+  // 键盘事件
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       keysRef.current.add(e.key);
@@ -343,7 +667,7 @@ export default function PixelGame({
         e.preventDefault();
         const player = playerRef.current;
         for (const npc of npcsRef.current) {
-          const dist = Math.sqrt(Math.pow(npc.x - player.tileX, 2) + Math.pow(npc.y - player.tileY, 2));
+          const dist = Math.sqrt(Math.pow((npc.x ?? npc.tileX) - player.tileX, 2) + Math.pow((npc.y ?? npc.tileY) - player.tileY, 2));
           if (dist <= NPC_INTERACT_DISTANCE) { startAiDialogue(npc); break; }
         }
       }
@@ -360,27 +684,28 @@ export default function PixelGame({
       window.removeEventListener('keyup', handleKeyUp);
     };
   }, [startAiDialogue, sendAiMessage, closeAiDialogue]);
-
+  
+  // 启动游戏循环
   useEffect(() => {
     rafRef.current = requestAnimationFrame(gameLoop);
-    return () => { cancelAnimationFrame(rafRef.current); };
+    return () => cancelAnimationFrame(rafRef.current);
   }, [gameLoop]);
-
+  
+  const gameTimeStr = minutesToTimeStr(gameMinutes);
+  
+  // 移动端按钮处理
   const handleMobileBtn = useCallback((key: string, pressed: boolean) => {
     if (pressed) keysRef.current.add(key); else keysRef.current.delete(key);
   }, []);
-
   const handleMobileInteract = useCallback(() => {
     if (aiDialogueRef.current.open) { closeAiDialogue(); return; }
     const player = playerRef.current;
     for (const npc of npcsRef.current) {
-      const dist = Math.sqrt(Math.pow(npc.x - player.tileX, 2) + Math.pow(npc.y - player.tileY, 2));
+      const dist = Math.sqrt(Math.pow((npc.x ?? npc.tileX) - player.tileX, 2) + Math.pow((npc.y ?? npc.tileY) - player.tileY, 2));
       if (dist <= NPC_INTERACT_DISTANCE) { startAiDialogue(npc); break; }
     }
   }, [startAiDialogue, closeAiDialogue]);
-
-  const gameTimeStr = minutesToTimeStr(gameMinutes);
-
+  
   return (
     <div className="relative flex flex-col items-center" style={{ fontFamily: '"Press Start 2P", monospace' }}>
       <div
@@ -397,11 +722,40 @@ export default function PixelGame({
           ref={canvasRef}
           width={VIEWPORT_W}
           height={VIEWPORT_H}
-          style={{ display: 'block', imageRendering: 'pixelated', maxWidth: '100%', height: 'auto' }}
+          style={{ display: 'block', imageRendering: 'pixelated' }}
         />
-
+        
+        {/* 游戏时间 HUD */}
+        <div style={{
+          position: 'absolute', top: '8px', left: '8px',
+          background: 'rgba(10,10,26,0.85)', border: '2px solid #4A235A',
+          padding: '4px 10px', fontSize: '8px', color: '#FFD700',
+          display: 'flex', gap: '10px', alignItems: 'center',
+        }}>
+          <span>⏰ {gameTimeStr}</span>
+          <span style={{ color: '#9C7EC8' }}>第{gameDay}天</span>
+          {runAllAgentCyclesMutation.isPending && (
+            <span style={{ color: '#7EC850', fontSize: '6px' }}>🤖 AI思考中...</span>
+          )}
+        </div>
+        
+        {/* 小地图 */}
+        <div style={{ position: 'absolute', top: '8px', right: '8px' }}>
+          <MiniMap
+            playerTileX={playerRef.current.tileX}
+            playerTileY={playerRef.current.tileY}
+            npcs={npcsRef.current}
+          />
+        </div>
+        
+        {/* AI 对话界面 */}
         {aiDialogue.open && aiDialogue.npc && (
-          <div className="absolute inset-0 flex flex-col" style={{ background: 'rgba(10,10,26,0.95)' }}>
+          <div style={{
+            position: 'absolute', inset: 0,
+            background: 'rgba(10,10,26,0.95)',
+            display: 'flex', flexDirection: 'column',
+          }}>
+            {/* 对话头部 */}
             <div style={{
               background: 'linear-gradient(90deg, #1A1A2E 0%, #2A1A4E 100%)',
               borderBottom: '2px solid #7B2FBE',
@@ -419,7 +773,7 @@ export default function PixelGame({
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                 <div style={{ color: '#4A8C4A', fontSize: '7px', background: 'rgba(74,140,74,0.15)', padding: '3px 8px', border: '1px solid #4A8C4A' }}>
-                  🤖 AI 驱动
+                  🤖 Generative Agent
                 </div>
                 <button onClick={closeAiDialogue} style={{
                   background: 'transparent', border: '1px solid #555', color: '#888',
@@ -427,7 +781,8 @@ export default function PixelGame({
                 }}>✕</button>
               </div>
             </div>
-
+            
+            {/* NPC 内心想法 */}
             {aiDialogue.npcThought && (
               <div style={{
                 background: 'rgba(123,47,190,0.1)', borderBottom: '1px solid #4A235A',
@@ -436,7 +791,8 @@ export default function PixelGame({
                 💭 {aiDialogue.npc.name}的想法：{aiDialogue.npcThought}
               </div>
             )}
-
+            
+            {/* 对话消息 */}
             <div id="chat-messages" style={{
               flex: 1, overflowY: 'auto', padding: '12px 16px',
               display: 'flex', flexDirection: 'column', gap: '10px',
@@ -444,8 +800,13 @@ export default function PixelGame({
               {aiDialogue.messages.length === 0 && (
                 <div style={{ color: '#555', fontSize: '8px', textAlign: 'center', marginTop: '20px' }}>
                   <div style={{ marginBottom: '8px', fontSize: '24px' }}>{aiDialogue.npc.emoji}</div>
-                  <div>靠近并和 {aiDialogue.npc.name} 打个招呼吧！</div>
-                  <div style={{ color: '#444', marginTop: '6px', fontSize: '7px' }}>TA 有自己的记忆和想法...</div>
+                  <div>和 {aiDialogue.npc.name} 打个招呼吧！</div>
+                  <div style={{ color: '#444', marginTop: '6px', fontSize: '7px' }}>TA 有自己的记忆、计划和想法...</div>
+                  {aiDialogue.npcAction && (
+                    <div style={{ color: '#5A5A7A', marginTop: '4px', fontSize: '7px' }}>
+                      当前：{aiDialogue.npcAction}
+                    </div>
+                  )}
                 </div>
               )}
               {aiDialogue.messages.map((msg, i) => (
@@ -483,7 +844,8 @@ export default function PixelGame({
                 </div>
               )}
             </div>
-
+            
+            {/* 输入框 */}
             <div style={{
               borderTop: '2px solid #4A235A', padding: '10px 12px',
               background: '#0A0A1A', display: 'flex', gap: '8px',
@@ -506,114 +868,89 @@ export default function PixelGame({
                 onClick={sendAiMessage}
                 disabled={aiDialogue.isLoading || !aiDialogue.inputText.trim()}
                 style={{
-                  background: aiDialogue.isLoading ? '#333' : '#7B2FBE',
-                  border: '2px solid #4A235A', color: '#FFFDE7',
-                  padding: '8px 14px', fontSize: '8px',
+                  background: '#7B2FBE', border: '1px solid #4A235A',
+                  color: '#FFFDE7', padding: '8px 14px', fontSize: '8px',
                   fontFamily: '"Press Start 2P", monospace', cursor: 'pointer',
-                  opacity: aiDialogue.isLoading ? 0.5 : 1,
+                  opacity: aiDialogue.isLoading || !aiDialogue.inputText.trim() ? 0.5 : 1,
                 }}
               >发送</button>
             </div>
           </div>
         )}
-
-        {!aiDialogue.open && (
-          <div style={{
-            position: 'absolute', top: '8px', right: '8px',
-            background: 'rgba(26,26,46,0.85)', border: '2px solid #4A235A', padding: '4px',
-          }}>
-            <MiniMap playerTileX={playerRef.current.tileX} playerTileY={playerRef.current.tileY} npcs={npcsRef.current} />
-          </div>
-        )}
-
-        {!aiDialogue.open && (
-          <div style={{
-            position: 'absolute', top: '8px', left: '8px',
-            background: 'rgba(26,26,46,0.82)', border: '2px solid #4A235A',
-            padding: '6px 8px', fontSize: '7px', color: '#FFFDE7', lineHeight: '1.9',
-          }}>
-            <div style={{ color: '#FFD700', marginBottom: '2px' }}>🕐 {gameTimeStr} {getGameDate(gameDay)}</div>
-            <div>WASD / ↑↓←→ 移动</div>
-            <div>E / 空格 对话</div>
-            <div style={{ color: '#7EC850' }}>F5 存档 · F6 读档</div>
-          </div>
-        )}
-
+        
+        {/* 存档面板 */}
         {savePanel.open && (
           <div style={{
-            position: 'absolute', inset: 0, background: 'rgba(10,10,26,0.92)',
-            display: 'flex', alignItems: 'center', justifyContent: 'center',
+            position: 'absolute', inset: 0,
+            background: 'rgba(10,10,26,0.95)',
+            display: 'flex', flexDirection: 'column',
+            padding: '20px',
           }}>
-            <div style={{
-              background: '#16213E', border: '3px solid #7B2FBE',
-              boxShadow: '0 0 0 2px #4A235A', padding: '24px 28px',
-              minWidth: '300px', maxWidth: '400px', width: '90%',
-            }}>
-              <div style={{ color: '#FFD700', fontSize: '10px', marginBottom: '16px', textAlign: 'center' }}>
-                {savePanel.mode === 'save' ? '💾 存档' : '📂 读档'}
-              </div>
-              {saveSlots.map((slot, i) => (
-                <div key={i} style={{
-                  display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-                  padding: '8px 10px', marginBottom: '8px',
-                  background: 'rgba(26,26,46,0.8)', border: '1px solid #4A235A',
-                }}>
-                  <div style={{ fontSize: '7px', color: '#FFFDE7' }}>
-                    <div style={{ color: '#9C7EC8', marginBottom: '3px' }}>档位 {i + 1}</div>
-                    {slot ? (
-                      <>
-                        <div>{slot.playerName}</div>
-                        <div style={{ color: '#888', marginTop: '2px' }}>
-                          {new Date(slot.savedAt ?? 0).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })}
-                        </div>
-                      </>
-                    ) : (
-                      <div style={{ color: '#555' }}>空档位</div>
-                    )}
-                  </div>
-                  <div style={{ display: 'flex', gap: '6px' }}>
-                    {savePanel.mode === 'save' ? (
-                      <button onClick={() => handleSave(i)} style={{
-                        background: '#7B2FBE', border: '1px solid #4A235A',
+            <div style={{ color: '#FFD700', fontSize: '10px', marginBottom: '16px', textAlign: 'center' }}>
+              {savePanel.mode === 'save' ? '💾 存档' : '📂 读档'}
+            </div>
+            {saveSlots.map((slot, i) => (
+              <div key={i} style={{
+                display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+                background: 'rgba(26,26,46,0.8)', border: '1px solid #4A235A',
+                padding: '10px 14px', marginBottom: '8px',
+              }}>
+                <div style={{ fontSize: '8px', color: '#FFFDE7' }}>
+                  <div style={{ color: '#9C7EC8', marginBottom: '4px' }}>档位 {i + 1}</div>
+                  {slot ? (
+                    <div>
+                      <div>{slot.playerName}</div>
+                      <div style={{ color: '#555', fontSize: '7px', marginTop: '2px' }}>
+                        {Math.floor(slot.playTime / 60)}分钟
+                      </div>
+                    </div>
+                  ) : (
+                    <div style={{ color: '#555' }}>空档位</div>
+                  )}
+                </div>
+                <div style={{ display: 'flex', gap: '6px' }}>
+                  {savePanel.mode === 'save' ? (
+                    <button onClick={() => handleSave(i)} style={{
+                      background: '#7B2FBE', border: '1px solid #4A235A',
+                      color: '#FFFDE7', padding: '4px 8px', fontSize: '7px',
+                      fontFamily: '"Press Start 2P", monospace', cursor: 'pointer',
+                    }}>存入</button>
+                  ) : (
+                    slot && (
+                      <button onClick={() => handleLoad(i)} style={{
+                        background: '#1A6B1A', border: '1px solid #4A235A',
                         color: '#FFFDE7', padding: '4px 8px', fontSize: '7px',
                         fontFamily: '"Press Start 2P", monospace', cursor: 'pointer',
-                      }}>存入</button>
-                    ) : (
-                      slot && (
-                        <button onClick={() => handleLoad(i)} style={{
-                          background: '#1A6B1A', border: '1px solid #4A235A',
-                          color: '#FFFDE7', padding: '4px 8px', fontSize: '7px',
-                          fontFamily: '"Press Start 2P", monospace', cursor: 'pointer',
-                        }}>读取</button>
-                      )
-                    )}
-                    {slot && (
-                      <button onClick={() => { deleteSave(i); setSaveSlots(getSaveSlots()); }} style={{
-                        background: 'transparent', border: '1px solid #555',
-                        color: '#E53935', padding: '3px 6px', fontSize: '6px',
-                        fontFamily: '"Press Start 2P", monospace', cursor: 'pointer',
-                      }}>删除</button>
-                    )}
-                  </div>
+                      }}>读取</button>
+                    )
+                  )}
+                  {slot && (
+                    <button onClick={() => { deleteSave(i); setSaveSlots(getSaveSlots()); }} style={{
+                      background: 'transparent', border: '1px solid #555',
+                      color: '#E53935', padding: '3px 6px', fontSize: '6px',
+                      fontFamily: '"Press Start 2P", monospace', cursor: 'pointer',
+                    }}>删除</button>
+                  )}
                 </div>
-              ))}
-              {savePanel.message && (
-                <div style={{ color: '#7EC850', fontSize: '8px', textAlign: 'center', marginTop: '8px' }}>
-                  {savePanel.message}
-                </div>
-              )}
-              <div style={{ textAlign: 'center', marginTop: '12px' }}>
-                <button onClick={() => setSavePanel(p => ({ ...p, open: false }))} style={{
-                  background: 'transparent', border: '2px solid #555',
-                  color: '#888', padding: '6px 20px', fontSize: '8px',
-                  fontFamily: '"Press Start 2P", monospace', cursor: 'pointer',
-                }}>关闭 (ESC)</button>
               </div>
+            ))}
+            {savePanel.message && (
+              <div style={{ color: '#7EC850', fontSize: '8px', textAlign: 'center', marginTop: '8px' }}>
+                {savePanel.message}
+              </div>
+            )}
+            <div style={{ textAlign: 'center', marginTop: '12px' }}>
+              <button onClick={() => setSavePanel(p => ({ ...p, open: false }))} style={{
+                background: 'transparent', border: '2px solid #555',
+                color: '#888', padding: '6px 20px', fontSize: '8px',
+                fontFamily: '"Press Start 2P", monospace', cursor: 'pointer',
+              }}>关闭 (ESC)</button>
             </div>
           </div>
         )}
       </div>
-
+      
+      {/* 底部工具栏 */}
       <div className="flex gap-3 mt-3">
         <button
           onClick={() => { setSavePanel({ open: true, mode: 'save', message: '' }); setSaveSlots(getSaveSlots()); }}
@@ -634,10 +971,11 @@ export default function PixelGame({
           padding: '7px 14px', fontSize: '7px', fontFamily: '"Press Start 2P", monospace',
           display: 'flex', alignItems: 'center', gap: '6px',
         }}>
-          🤖 AI NPC · {gameTimeStr}
+          🤖 Generative Agents · {gameTimeStr}
         </div>
       </div>
-
+      
+      {/* 移动端控制 */}
       <div className="mt-3 flex flex-col items-center gap-2 md:hidden">
         <MobileBtn label="↑" onPress={() => handleMobileBtn('ArrowUp', true)} onRelease={() => handleMobileBtn('ArrowUp', false)} />
         <div className="flex gap-2">
@@ -650,10 +988,9 @@ export default function PixelGame({
           padding: '10px 24px', fontSize: '9px', fontFamily: '"Press Start 2P", monospace', cursor: 'pointer', marginTop: '4px',
         }}>E 对话</button>
       </div>
-
+      
       <style>{`
         @keyframes blink { 0%, 100% { opacity: 1; } 50% { opacity: 0; } }
-        @keyframes bounce { from { transform: translateY(0); } to { transform: translateY(-3px); } }
         #chat-messages::-webkit-scrollbar { width: 4px; }
         #chat-messages::-webkit-scrollbar-track { background: #0A0A1A; }
         #chat-messages::-webkit-scrollbar-thumb { background: #4A235A; }
@@ -665,29 +1002,36 @@ export default function PixelGame({
 function MobileBtn({ label, onPress, onRelease }: { label: string; onPress: () => void; onRelease: () => void }) {
   return (
     <button
-      onTouchStart={(e) => { e.preventDefault(); onPress(); }}
-      onTouchEnd={(e) => { e.preventDefault(); onRelease(); }}
-      onMouseDown={onPress} onMouseUp={onRelease} onMouseLeave={onRelease}
+      onTouchStart={onPress}
+      onTouchEnd={onRelease}
+      onMouseDown={onPress}
+      onMouseUp={onRelease}
       style={{
-        width: '48px', height: '48px', background: '#1A1A2E', border: '3px solid #4A235A',
-        color: '#FFFDE7', fontSize: '16px', cursor: 'pointer', userSelect: 'none',
-        WebkitUserSelect: 'none', display: 'flex', alignItems: 'center', justifyContent: 'center',
+        background: 'rgba(26,26,46,0.9)', border: '2px solid #4A235A',
+        color: '#FFFDE7', width: '44px', height: '44px', fontSize: '14px',
+        fontFamily: '"Press Start 2P", monospace', cursor: 'pointer',
+        display: 'flex', alignItems: 'center', justifyContent: 'center',
+        userSelect: 'none',
       }}
     >{label}</button>
   );
 }
 
 function MiniMap({ playerTileX, playerTileY, npcs }: { playerTileX: number; playerTileY: number; npcs: NPC[] }) {
-  const scale = 3;
-  const w = MAP_COLS * scale, h = MAP_ROWS * scale;
+  const scale = 2;
+  const w = MAP_COLS * scale;
+  const h = MAP_ROWS * scale;
   return (
-    <svg width={w} height={h} style={{ display: 'block' }}>
+    <svg width={w} height={h} style={{ border: '2px solid #4A235A', background: '#1A2A1A', imageRendering: 'pixelated' }}>
       <rect width={w} height={h} fill="#3A5F3A" />
       <rect x={19 * scale} y={2 * scale} width={2 * scale} height={26 * scale} fill="#D4A96A" opacity="0.8" />
       <rect x={2 * scale} y={14 * scale} width={36 * scale} height={2 * scale} fill="#D4A96A" opacity="0.8" />
       <rect x={14 * scale} y={5 * scale} width={5 * scale} height={6 * scale} fill="#4FC3F7" opacity="0.9" />
       {npcs.map(npc => (
-        <rect key={npc.id} x={npc.x * scale} y={npc.y * scale} width={scale} height={scale}
+        <rect key={npc.id}
+          x={(npc.x ?? npc.tileX) * scale}
+          y={(npc.y ?? npc.tileY) * scale}
+          width={scale} height={scale}
           fill={npc.metPlayer ? '#FFD700' : npc.color} />
       ))}
       <rect x={playerTileX * scale - 1} y={playerTileY * scale - 1} width={scale + 2} height={scale + 2} fill="#FFFFFF" />

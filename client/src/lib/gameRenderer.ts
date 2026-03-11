@@ -332,10 +332,9 @@ export function drawNPC(
   ctx.fillRect(px + s - 14, py + 28, 7, 4);
 
   // 头部
-  ctx.fillStyle = npc.skinColor;
+  ctx.fillStyle = npc.skinColor ?? '#FDBCB4';
   ctx.fillRect(px + 8, py + 2, s - 16, 12);
-
-  // 帽子/头发
+  // 帽子/头发发
   if (npc.hatColor) {
     ctx.fillStyle = npc.hatColor;
     ctx.fillRect(px + 6, py, s - 12, 6);
@@ -348,7 +347,7 @@ export function drawNPC(
   ctx.fillRect(px + s - 13, py + 7, 3, 3);
 
   // 手臂
-  ctx.fillStyle = npc.skinColor;
+  ctx.fillStyle = npc.skinColor ?? '#FDBCB4';
   ctx.fillRect(px + 4, py + 13, 5, 8);
   ctx.fillRect(px + s - 9, py + 13, 5, 8);
 

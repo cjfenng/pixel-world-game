@@ -23,7 +23,7 @@ export const NPC_PROFILES_DATA = [
     currentGoal: "希望找到一位年轻的继承人来接管村长职位，同时想修缮村口那棵老橡树旁的古井",
     homeLocation: "村子中央的村长小屋（地图左上角）",
     dailyRoutine: "早上6点起床在村口散步，8点开始处理村务，中午在井边休息，下午巡视村子，晚上9点睡觉",
-    tileX: 8, tileY: 6,
+    tileX: 7, tileY: 8,
   },
   {
     id: "merchant",
@@ -35,7 +35,7 @@ export const NPC_PROFILES_DATA = [
     currentGoal: "想进一批神秘的'勇者套装'来卖，同时希望找到一个固定的店面不用每天摆摊",
     homeLocation: "村子东侧的商人帐篷（地图右侧）",
     dailyRoutine: "早上7点摆摊，整天在摊位招揽顾客，中午吃大量食物，下午盘点货物，晚上10点收摊睡觉",
-    tileX: 30, tileY: 12,
+    tileX: 34, tileY: 8,
   },
   {
     id: "sakura",
@@ -47,7 +47,7 @@ export const NPC_PROFILES_DATA = [
     currentGoal: "想收集到传说中只在月圆之夜开放的'星光花'，同时攒钱买一把冒险用的小刀",
     homeLocation: "村子南侧的小木屋（地图下方）",
     dailyRoutine: "早上6点半起床去采花，上午在村子里转悠，中午在湖边休息，下午整理花草，晚上8点睡觉",
-    tileX: 22, tileY: 20,
+    tileX: 15, tileY: 8,
   },
   {
     id: "guard",
@@ -59,7 +59,7 @@ export const NPC_PROFILES_DATA = [
     currentGoal: "想训练一批年轻人组成村子的民兵队，同时修复那把已经生锈的旧剑",
     homeLocation: "村子北侧的守卫亭（地图上方）",
     dailyRoutine: "早上5点起床训练，6点开始巡逻，全天轮流在各个位置站岗，晚上8点交班，10点睡觉",
-    tileX: 19, tileY: 4,
+    tileX: 24, tileY: 8,
   },
   {
     id: "farmer",
@@ -71,7 +71,7 @@ export const NPC_PROFILES_DATA = [
     currentGoal: "担心今年的庄稼会受到虫害，想找人帮忙去森林里采集一种能驱虫的草药",
     homeLocation: "村子西侧的农田旁（地图左侧）",
     dailyRoutine: "早上5点起床下地，上午在田里劳作，中午在树荫下休息，下午继续干活，晚上7点回家，9点睡觉",
-    tileX: 6, tileY: 18,
+    tileX: 10, tileY: 34,
   },
   {
     id: "wizard",
@@ -83,7 +83,7 @@ export const NPC_PROFILES_DATA = [
     currentGoal: "在等待一位'命中注定的旅人'，据说这个人将会改变像素大陆的命运",
     homeLocation: "村子东南角的神秘小屋（地图右下角）",
     dailyRoutine: "不知道几点起床，整天在小屋里研究古籍，偶尔在村子里漫步，深夜才睡觉",
-    tileX: 35, tileY: 22,
+    tileX: 51, tileY: 35,
   },
 ];
 
@@ -505,4 +505,246 @@ export async function updateNpcByGameTime(npcId: string, gameTime: string, gameD
       gameTime,
     });
   }
+}
+
+// ============================================================
+// Generative Agents 核心机制
+// ============================================================
+
+// 地点名称 → 地图格子坐标映射
+const LOCATION_TO_TILE: Record<string, { tileX: number; tileY: number }> = {
+  "村长家": { tileX: 7, tileY: 8 },
+  "村子广场": { tileX: 29, tileY: 22 },
+  "广场": { tileX: 29, tileY: 22 },
+  "市集": { tileX: 40, tileY: 18 },
+  "商人家": { tileX: 34, tileY: 8 },
+  "小樱家": { tileX: 15, tileY: 8 },
+  "卫兵岗亭": { tileX: 24, tileY: 8 },
+  "岗亭": { tileX: 24, tileY: 8 },
+  "农田": { tileX: 10, tileY: 34 },
+  "农舍": { tileX: 7, tileY: 38 },
+  "法师塔": { tileX: 51, tileY: 35 },
+  "水井旁": { tileX: 28, tileY: 22 },
+  "水井": { tileX: 28, tileY: 22 },
+  "河边": { tileX: 9, tileY: 22 },
+  "森林小径": { tileX: 53, tileY: 9 },
+  "森林": { tileX: 53, tileY: 9 },
+  "家": { tileX: -1, tileY: -1 },
+};
+
+export function getLocationTile(locationName: string, npcId: string): { tileX: number; tileY: number } {
+  for (const [key, tile] of Object.entries(LOCATION_TO_TILE)) {
+    if (locationName.includes(key)) {
+      if (tile.tileX === -1) {
+        const profile = NPC_PROFILES_DATA.find(n => n.id === npcId);
+        return profile ? { tileX: profile.tileX, tileY: profile.tileY } : { tileX: 29, tileY: 22 };
+      }
+      return tile;
+    }
+  }
+  return { tileX: 29, tileY: 22 };
+}
+
+// 感知系统（Perceive）
+export async function perceiveEnvironment(
+  npcId: string,
+  nearbyNpcs: Array<{ id: string; name: string; action: string; location: string }>,
+  nearbyPlayer: { name: string; tileX: number; tileY: number } | null,
+  gameTime: string
+) {
+  const observations: string[] = [];
+  for (const other of nearbyNpcs) {
+    observations.push(`看到${other.name}正在${other.location}${other.action}`);
+  }
+  if (nearbyPlayer) {
+    observations.push(`玩家${nearbyPlayer.name}来到了附近`);
+  }
+  for (const obs of observations) {
+    await addMemory(npcId, "observation", obs, 3, [], gameTime);
+  }
+  return observations;
+}
+
+// 记忆检索（Retrieve）- recency × importance × relevance
+export async function retrieveRelevantMemories(
+  npcId: string,
+  query: string,
+  limit: number = 10
+): Promise<Array<{ content: string; type: string; score: number }>> {
+  const db = await getDb();
+  if (!db) return [];
+  const allMemories = await db.select().from(npcMemories)
+    .where(eq(npcMemories.npcId, npcId))
+    .orderBy(desc(npcMemories.createdAt))
+    .limit(50);
+  if (allMemories.length === 0) return [];
+  const now = Date.now();
+  const queryLower = query.toLowerCase();
+  const scored = allMemories.map((mem) => {
+    const ageMs = now - new Date(mem.createdAt).getTime();
+    const ageHours = ageMs / (1000 * 60 * 60);
+    const recency = Math.exp(-0.1 * ageHours);
+    const importance = (mem.importance ?? 5) / 10;
+    const contentLower = mem.content.toLowerCase();
+    const queryWords = queryLower.split(/\s+/).filter(w => w.length > 1);
+    const matchCount = queryWords.filter(w => contentLower.includes(w)).length;
+    const relevance = queryWords.length > 0 ? matchCount / queryWords.length : 0;
+    const score = 0.5 * recency + 0.3 * importance + 0.2 * relevance;
+    return { content: mem.content, type: mem.type, score };
+  });
+  scored.sort((a, b) => b.score - a.score);
+  return scored.slice(0, limit);
+}
+
+// 反思系统（Reflect）- 重要性累积超过阈值时触发
+const REFLECTION_THRESHOLD = 150;
+
+export async function checkAndReflect(npcId: string, gameTime: string): Promise<boolean> {
+  const db = await getDb();
+  if (!db) return false;
+  const recentMemories = await db.select().from(npcMemories)
+    .where(eq(npcMemories.npcId, npcId))
+    .orderBy(desc(npcMemories.createdAt))
+    .limit(30);
+  if (recentMemories.length < 5) return false;
+  const totalImportance = recentMemories.reduce((sum, m) => sum + (m.importance ?? 5), 0);
+  if (totalImportance < REFLECTION_THRESHOLD) return false;
+  const profile = await getNpcProfile(npcId);
+  if (!profile) return false;
+  const recentContent = recentMemories.slice(0, 10).map(m => m.content).join("\n");
+  try {
+    const response = await invokeLLM({
+      messages: [
+        { role: "system", content: `你是游戏NPC"${profile.name}"的AI大脑，基于最近经历进行深度反思，生成高层次洞察。` },
+        { role: "user", content: `${profile.name}最近的经历：\n${recentContent}\n\n请生成3条深刻反思洞察，每条20字以内，体现角色性格和价值观。返回JSON：{"insights": ["洞察1", "洞察2", "洞察3"]}` }
+      ],
+      response_format: {
+        type: "json_schema",
+        json_schema: {
+          name: "reflection",
+          strict: true,
+          schema: {
+            type: "object",
+            properties: { insights: { type: "array", items: { type: "string" } } },
+            required: ["insights"],
+            additionalProperties: false,
+          }
+        }
+      }
+    });
+    const rawContent = response.choices[0]?.message?.content;
+    const content = typeof rawContent === 'string' ? rawContent : null;
+    if (!content) return false;
+    const parsed = JSON.parse(content);
+    for (const insight of parsed.insights as string[]) {
+      await addMemory(npcId, "reflection", `[反思] ${insight}`, 8, [], gameTime);
+    }
+    return true;
+  } catch (err) {
+    console.error(`[Reflect] Failed for ${npcId}:`, err);
+    return false;
+  }
+}
+
+// 完整 Generative Agents 行动循环
+export async function runAgentCycle(
+  npcId: string,
+  gameTime: string,
+  gameDate: string,
+  nearbyNpcs: Array<{ id: string; name: string; action: string; location: string }> = [],
+  nearbyPlayer: { name: string; tileX: number; tileY: number } | null = null
+): Promise<{
+  action: string;
+  location: string;
+  emotion: string;
+  thought: string;
+  speechBubble: string;
+  tileX: number;
+  tileY: number;
+}> {
+  await perceiveEnvironment(npcId, nearbyNpcs, nearbyPlayer, gameTime);
+  await checkAndReflect(npcId, gameTime);
+  const plan = await generateDailyPlan(npcId, gameDate);
+  const profile = NPC_PROFILES_DATA.find(n => n.id === npcId);
+  if (!profile) throw new Error(`NPC ${npcId} not found`);
+  const [currentHour, currentMin] = gameTime.split(":").map(Number);
+  const currentMinutes = currentHour * 60 + currentMin;
+  let currentPlan = plan[0];
+  for (const item of plan) {
+    const [h, m] = item.time.split(":").map(Number);
+    if (h * 60 + m <= currentMinutes) currentPlan = item;
+  }
+  if (!currentPlan) currentPlan = { time: gameTime, action: "休息", location: "家", thought: "...", emotion: "平静" };
+  const targetTile = getLocationTile(currentPlan.location, npcId);
+  await updateNpcState(npcId, {
+    currentAction: currentPlan.action,
+    currentLocation: currentPlan.location,
+    currentEmotion: currentPlan.emotion,
+    currentThought: currentPlan.thought,
+    tileX: targetTile.tileX,
+    tileY: targetTile.tileY,
+    gameTime,
+  });
+  const emotionEmoji: Record<string, string> = {
+    "愉快": "😊", "高兴": "😄", "兴奋": "🎉", "满足": "😌",
+    "担忧": "😟", "焦虑": "😰", "悲伤": "😢",
+    "平静": "😶", "专注": "🤔", "思考": "💭",
+    "好奇": "🤔", "惊讶": "😮", "疲惫": "😴",
+    "积极": "💪", "热情": "🔥",
+  };
+  const emoji = emotionEmoji[currentPlan.emotion] ?? "💬";
+  const shortAction = currentPlan.action.length > 8 ? currentPlan.action.substring(0, 8) + "..." : currentPlan.action;
+  const speechBubble = `${emoji} ${shortAction}`;
+  return {
+    action: currentPlan.action,
+    location: currentPlan.location,
+    emotion: currentPlan.emotion,
+    thought: currentPlan.thought,
+    speechBubble,
+    tileX: targetTile.tileX,
+    tileY: targetTile.tileY,
+  };
+}
+
+// 批量运行所有 NPC 行动循环
+export async function runAllAgentCycles(
+  gameTime: string,
+  gameDate: string,
+  allNpcStates?: Array<{ npcId: string; tileX: number; tileY: number; currentAction: string; currentLocation: string }>
+): Promise<Array<{
+  npcId: string;
+  action: string;
+  location: string;
+  emotion: string;
+  thought: string;
+  speechBubble: string;
+  tileX: number;
+  tileY: number;
+}>> {
+  const results = [];
+  for (const profile of NPC_PROFILES_DATA) {
+    try {
+      const currentState = allNpcStates?.find(s => s.npcId === profile.id);
+      const nearbyNpcs = allNpcStates
+        ?.filter(s => s.npcId !== profile.id && currentState)
+        .filter(s => {
+          if (!currentState) return false;
+          return Math.abs(s.tileX - currentState.tileX) + Math.abs(s.tileY - currentState.tileY) <= 5;
+        })
+        .map(s => {
+          const p = NPC_PROFILES_DATA.find(n => n.id === s.npcId);
+          return { id: s.npcId, name: p?.name ?? s.npcId, action: s.currentAction, location: s.currentLocation };
+        }) ?? [];
+      const result = await runAgentCycle(profile.id, gameTime, gameDate, nearbyNpcs, null);
+      results.push({ npcId: profile.id, ...result });
+    } catch (err) {
+      console.error(`[AgentCycle] Failed for ${profile.id}:`, err);
+      results.push({
+        npcId: profile.id, action: "休息", location: "家", emotion: "平静",
+        thought: "...", speechBubble: "💤 休息中",
+        tileX: profile.tileX, tileY: profile.tileY,
+      });
+    }
+  }
+  return results;
 }

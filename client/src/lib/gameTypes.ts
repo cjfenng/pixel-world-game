@@ -1,7 +1,6 @@
 // ============================================================
-// 像素冒险世界 - 游戏核心类型定义
+// 像素冒险世界 - 游戏核心类型定义（Generative Agents 版）
 // ============================================================
-
 export type Direction = 'down' | 'left' | 'right' | 'up';
 
 export interface Position {
@@ -47,21 +46,43 @@ export interface DialogueLine {
   speaker?: string;
 }
 
+// NPC 接口（支持 Generative Agents 模式）
 export interface NPC {
   id: string;
   name: string;
-  x: number;
-  y: number;
-  direction: Direction;
+  // 像素坐标（渲染用）
+  x?: number;
+  y?: number;
+  // 格子坐标（逻辑用）
+  tileX: number;
+  tileY: number;
+  direction?: Direction;
   color: string;
   hatColor?: string;
-  skinColor: string;
-  dialogues: DialogueLine[];
-  dialogues2?: DialogueLine[];   // 第二次及以后的对话（记住玩家名字）
+  skinColor?: string;
+  // 旧版脚本对话（兼容）
+  dialogues?: DialogueLine[];
+  dialogues2?: DialogueLine[];
   currentDialogueIndex: number;
   emoji?: string;
-  role: string;
-  metPlayer?: boolean;           // 是否已经见过玩家
+  role?: string;
+  metPlayer?: boolean;
+  // 新版字段
+  dialogue?: string[];           // 简短对话备用
+  isInteracting?: boolean;
+  areaId?: string;               // 当前所在区域 ID
+  // Generative Agents 状态（运行时填充）
+  currentAction?: string;        // 当前行动描述
+  currentEmotion?: string;       // 当前情绪
+  currentThought?: string;       // 内心想法
+  speechBubble?: string;         // 头顶气泡文字
+  speechBubbleTimer?: number;    // 气泡显示倒计时
+  // 移动目标（自主移动用）
+  targetTileX?: number;
+  targetTileY?: number;
+  isMovingToTarget?: boolean;
+  moveProgress?: number;         // 0-1 移动进度
+  movePath?: Array<{ tileX: number; tileY: number }>; // 路径点
 }
 
 export interface PlayerState {
