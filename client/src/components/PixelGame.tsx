@@ -8,6 +8,8 @@ import { TILE_SIZE, MAP_COLS, MAP_ROWS, NPCS, buildCollisionMap } from '@/lib/ma
 import { renderMap, drawPlayer, drawNPC } from '@/lib/gameRenderer';
 import { saveGame, loadGame, getSaveSlots, deleteSave, type SaveData } from '@/lib/saveSystem';
 import { trpc } from '@/lib/trpc';
+import MiniGamePanel from './MiniGamePanel';
+import { NPC_GAME_MAP, GAME_NAMES } from '@/lib/miniGames';
 
 const VIEWPORT_COLS = 22;
 const VIEWPORT_ROWS = 16;
@@ -222,6 +224,11 @@ export default function PixelGame({
   const savePanelRef = useRef(savePanel);
   savePanelRef.current = savePanel;
   const [saveSlots, setSaveSlots] = useState<(SaveData | null)[]>(() => getSaveSlots());
+
+  // 迷你游戏状态
+  const [miniGameOpen, setMiniGameOpen] = useState(false);
+  const miniGameOpenRef = useRef(false);
+  miniGameOpenRef.current = miniGameOpen;
   
   // tRPC mutations
   const initNpcMutation = trpc.npc.init.useMutation();
@@ -772,6 +779,19 @@ export default function PixelGame({
                 </div>
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                {/* 玩游戏按钮 */}
+                {aiDialogue.npcId && NPC_GAME_MAP[aiDialogue.npcId] && (
+                  <button
+                    onClick={() => setMiniGameOpen(true)}
+                    style={{
+                      background: 'rgba(255,215,0,0.15)', border: '1px solid #FFD700',
+                      color: '#FFD700', padding: '3px 8px', fontSize: '7px',
+                      fontFamily: '"Press Start 2P", monospace', cursor: 'pointer',
+                    }}
+                  >
+                    🎮 {GAME_NAMES[NPC_GAME_MAP[aiDialogue.npcId]]}
+                  </button>
+                )}
                 <div style={{ color: '#4A8C4A', fontSize: '7px', background: 'rgba(74,140,74,0.15)', padding: '3px 8px', border: '1px solid #4A8C4A' }}>
                   🤖 Generative Agent
                 </div>
@@ -806,6 +826,18 @@ export default function PixelGame({
                     <div style={{ color: '#5A5A7A', marginTop: '4px', fontSize: '7px' }}>
                       当前：{aiDialogue.npcAction}
                     </div>
+                  )}
+                  {aiDialogue.npcId && NPC_GAME_MAP[aiDialogue.npcId] && (
+                    <button
+                      onClick={() => setMiniGameOpen(true)}
+                      style={{
+                        background: 'rgba(255,215,0,0.15)', border: '1px solid #FFD700',
+                        color: '#FFD700', padding: '4px 10px', fontSize: '7px', marginTop: '8px',
+                        fontFamily: '"Press Start 2P", monospace', cursor: 'pointer',
+                      }}
+                    >
+                      🎮 玩{GAME_NAMES[NPC_GAME_MAP[aiDialogue.npcId]]}
+                    </button>
                   )}
                 </div>
               )}
@@ -875,6 +907,29 @@ export default function PixelGame({
                 }}
               >发送</button>
             </div>
+
+            {/* 迷你游戏面板 */}
+            {miniGameOpen && aiDialogue.npc && (
+              <MiniGamePanel
+                npcId={aiDialogue.npcId}
+                npcName={aiDialogue.npc.name}
+                npcEmoji={aiDialogue.npc.emoji ?? '🧑'}
+                onClose={() => setMiniGameOpen(false)}
+                onResult={(won, message) => {
+                  // 把游戏结果添加到对话消息中
+                  const resultEmoji = won ? '🎉' : '😅';
+                  setAiDialogue(prev => ({
+                    ...prev,
+                    messages: [...prev.messages, {
+                      role: 'npc',
+                      text: `${resultEmoji} [游戏结束] ${message}`,
+                      emotion: won ? '高兴' : '鼓励',
+                    }],
+                  }));
+                  setMiniGameOpen(false);
+                }}
+              />
+            )}
           </div>
         )}
         
